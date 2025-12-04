@@ -1,0 +1,215 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <title>3D Alphabet Tracing</title>
+    <style>
+        body { margin: 0; overflow: hidden; background: #222; font-family: sans-serif; }
+        #info {
+            position: absolute;
+            top: 20px;
+            width: 100%;
+            text-align: center;
+            color: white;
+            pointer-events: none;
+            font-size: 24px;
+        }
+        #reset-btn {
+            position: absolute;
+            bottom: 30px;
+            left: 50%;
+            transform: translateX(-50%);
+            padding: 10px 20px;
+            font-size: 18px;
+            cursor: pointer;
+            background: #ff4081;
+            color: white;
+            border: none;
+            border-radius: 5px;
+            display: none; /* Hidden until win */
+        }
+    </style>
+</head>
+<body>
+
+<div id="info">Trace the Letter "A"!</div>
+<button id="reset-btn" onclick="resetGame()">Next Letter / Reset</button>
+
+<script type="importmap">
+  {
+    "imports": {
+      "three": "https://unpkg.com/three@0.160.0/build/three.module.js"
+    }
+  }
+</script>
+
+<script type="module">
+import * as THREE from 'three';
+
+// --- 1. SCENE SETUP ---
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(0x222222);
+
+const camera = new THREE.PerspectiveCamera(45, window.innerWidth / window.innerHeight, 0.1, 100);
+camera.position.set(0, 0, 20); // Look from a distance
+
+const renderer = new THREE.WebGLRenderer({ antialias: true });
+renderer.setSize(window.innerWidth, window.innerHeight);
+document.body.appendChild(renderer.domElement);
+
+// Add some light
+const ambientLight = new THREE.AmbientLight(0xffffff, 0.5);
+scene.add(ambientLight);
+const dirLight = new THREE.DirectionalLight(0xffffff, 1);
+dirLight.position.set(5, 10, 7);
+scene.add(dirLight);
+
+// --- 2. THE LETTER LOGIC ---
+
+// Define the Letter "A" as a series of 3D points
+// This is a simplified single-stroke "A" (Up, Down, Cross)
+const points = [
+    new THREE.Vector3(-4, -4, 0), // Bottom Left
+    new THREE.Vector3(0, 5, 0),   // Top Middle
+    new THREE.Vector3(4, -4, 0),  // Bottom Right
+    new THREE.Vector3(4, -4, 0),  // Pause/Retrace (invisible move)
+    new THREE.Vector3(2, 0, 0),   // Middle Right
+    new THREE.Vector3(-2, 0, 0)   // Middle Left
+];
+
+// Create a smooth curve from these points
+const curve = new THREE.CatmullRomCurve3(points);
+// Low tension makes it sharper at corners, useful for letters
+curve.tension = 0.2; 
+
+// A. Create the "Guide" Tube (Transparent Ghost)
+const guideGeometry = new THREE.TubeGeometry(curve, 64, 0.4, 8, false);
+const guideMaterial = new THREE.MeshBasicMaterial({ color: 0x555555, opacity: 0.3, transparent: true });
+const guideMesh = new THREE.Mesh(guideGeometry, guideMaterial);
+scene.add(guideMesh);
+
+// B. Create the "Traced" Line (The user's drawing)
+// We will update this geometry dynamically
+const traceMaterial = new THREE.MeshPhongMaterial({ color: 0x00ffcc, emissive: 0x0044aa });
+let tracedPoints = [points[0]]; // Start with the first point
+let traceMesh = null;
+
+function updateTraceLine() {
+    if (traceMesh) scene.remove(traceMesh);
+    
+    if (tracedPoints.length < 2) return;
+
+    // Create a curve from currently traced points
+    const currentCurve = new THREE.CatmullRomCurve3(tracedPoints);
+    currentCurve.tension = 0.2;
+    
+    // Create tube
+    const geometry = new THREE.TubeGeometry(currentCurve, tracedPoints.length * 5, 0.45, 8, false);
+    traceMesh = new THREE.Mesh(geometry, traceMaterial);
+    scene.add(traceMesh);
+}
+
+// --- 3. INTERACTION LOGIC ---
+
+// We need an invisible plane to catch mouse movements in 3D space
+const planeGeometry = new THREE.PlaneGeometry(50, 50);
+const planeMaterial = new THREE.MeshBasicMaterial({ visible: false });
+const raycastPlane = new THREE.Mesh(planeGeometry, planeMaterial);
+scene.add(raycastPlane);
+
+const raycaster = new THREE.Raycaster();
+const mouse = new THREE.Vector2();
+let isTracing = false;
+let progressIndex = 0; // How far along the curve points are we?
+const threshold = 1.5; // How close user must be to the target point
+
+// Get points along the curve to check against
+const curveDivisions = 50; 
+const checkPoints = curve.getPoints(curveDivisions);
+
+window.addEventListener('pointermove', onPointerMove);
+window.addEventListener('pointerdown', () => { isTracing = true; });
+window.addEventListener('pointerup', () => { isTracing = false; });
+
+function onPointerMove(event) {
+    if (!isTracing) return;
+    if (progressIndex >= checkPoints.length - 1) return; // Finished
+
+    // Normalize mouse coordinates
+    mouse.x = (event.clientX / window.innerWidth) * 2 - 1;
+    mouse.y = -(event.clientY / window.innerHeight) * 2 + 1;
+
+    raycaster.setFromCamera(mouse, camera);
+    const intersects = raycaster.intersectObject(raycastPlane);
+
+    if (intersects.length > 0) {
+        const hitPoint = intersects[0].point;
+
+        // Get the next target point on the letter path
+        const targetPoint = checkPoints[progressIndex + 1];
+
+        // Check distance: Is the mouse close to the next required point?
+        if (hitPoint.distanceTo(targetPoint) < threshold) {
+            progressIndex++;
+            tracedPoints.push(hitPoint); // Add point to our drawing
+            updateTraceLine();
+            
+            checkWinCondition();
+        }
+    }
+}
+
+// --- 4. GAME STATE & ANIMATION ---
+
+function checkWinCondition() {
+    if (progressIndex >= checkPoints.length - 1) {
+        document.getElementById("info").innerText = "Great Job!";
+        document.getElementById("reset-btn").style.display = "block";
+        
+        // Fun Effect: Spin the letter
+        gsap.to(guideMesh.rotation, { y: Math.PI * 2, duration: 1 });
+        gsap.to(traceMesh.rotation, { y: Math.PI * 2, duration: 1 });
+    }
+}
+
+// Animation Loop
+function animate() {
+    requestAnimationFrame(animate);
+    
+    // Idle animation: slight floating
+    if (progressIndex < checkPoints.length - 1) {
+        guideMesh.rotation.z = Math.sin(Date.now() * 0.001) * 0.05;
+        if(traceMesh) traceMesh.rotation.z = guideMesh.rotation.z;
+    } else {
+        // Victory spin
+        guideMesh.rotation.y += 0.02;
+        if(traceMesh) traceMesh.rotation.y += 0.02;
+    }
+
+    renderer.render(scene, camera);
+}
+
+animate();
+
+// --- 5. UTILITIES ---
+window.resetGame = function() {
+    progressIndex = 0;
+    tracedPoints = [points[0]];
+    if (traceMesh) scene.remove(traceMesh);
+    
+    guideMesh.rotation.set(0,0,0);
+    document.getElementById("info").innerText = "Trace the Letter 'A'!";
+    document.getElementById("reset-btn").style.display = "none";
+}
+
+window.addEventListener('resize', () => {
+    camera.aspect = window.innerWidth / window.innerHeight;
+    camera.updateProjectionMatrix();
+    renderer.setSize(window.innerWidth, window.innerHeight);
+});
+</script>
+
+<script src="https://cdnjs.cloudflare.com/ajax/libs/gsap/3.12.2/gsap.min.js"></script>
+
+</body>
+</html>
